@@ -12,7 +12,11 @@ canvas{display:block;width:100vw;height:100vh;cursor:crosshair}
    LOWTIDE ATLAS — the road is a river twice a day
    An open-world tide courier game. Walk the causeways at ebb, sail the
    same roads at flood, and plan every delivery around the tide table.
-   7 tides x 6 biomes x 12 harbors x 9 cargoes x 5 weathers
+   7 tides x 6 biomes x 12 harbors x 9 cargoes x 5 weathers = 22,680 crossings
+   v2: one verb, four uses — the tide moves you, opens roads, drowns
+   wraiths and solves sluice gates. 8 gates, 3 wraith species (FSM +
+   steering weights), 6 main-route chapters on a guaranteed anchor chain,
+   12 message bottles, 10 pearl beds, 12 upgrades, 18 feats.
    ===================================================================== */
 
 // ===================== Data-Driven Content Tables =====================
@@ -53,10 +57,34 @@ const UPGRADES = [
   {id:'lamp',  name:'Harbor Lantern', desc:'see farther at night',   icon:'🏮'},
   {id:'rep',   name:'Courier Seal',   desc:'+2 reputation, better pay', icon:'⚜'},
   {id:'purse', name:'Salvage Purse',  desc:'+60 coins right now',    icon:'🪙'},
-  {id:'sense', name:'Tide Sense',     desc:'storm surges warn earlier', icon:'🌊'}];
+  {id:'sense', name:'Tide Sense',     desc:'storm surges warn earlier', icon:'🌊'},
+  {id:'oar',   name:'Iron Oar',       desc:'swing hits harder, wider arc', icon:'🏏'},
+  {id:'heart', name:'Salt Heart',     desc:'+1 max heart, heal fully', icon:'❤️'},
+  {id:'key',   name:'Gatekeeper Key', desc:'sluice gates hold water twice as long', icon:'🗝️'}];
 const FEATS = ['First Delivery','Walked a Causeway','Sailed a Road','Night Courier','Storm Runner',
   'Dry Cargo S','Five Harbors','All 12 Harbors','Tide Runner Boat','Ten Deliveries',
-  'Rescued a Caravan','Charted the Atlas'];
+  'Rescued a Caravan','Charted the Atlas','Gatekeeper','Wraith Bane','Bottle Post',
+  'Pearl Diver','Main Route Done','Tide Duelist'];
+// v2: one verb, four uses — the tide moves you, opens roads, fights for
+// you (wraiths drown at flood) and solves gates. Same water, new decisions.
+const WRAITHS = [ // steering-weight table: one FSM, three species
+  {kind:'Mud Wraith',  hp:2, speed:74,  seek:1.0, sep:1.4, wander:0.3, col:'#5d7a4e', dmg:1, loot:9},
+  {kind:'Brine Stalker',hp:3, speed:96, seek:1.3, sep:0.8, wander:0.15,col:'#3d7ea6', dmg:1, loot:16},
+  {kind:'Drowned Bell', hp:6, speed:58, seek:0.8, sep:2.0, wander:0.05,col:'#8a6db8', dmg:2, loot:40}];
+const CHAPTERS = [ // guaranteed main-route anchor chain, harbor to harbor
+  {title:'Ch.1 Salt for Gullhaven', cargo:0}, {title:'Ch.2 Charts in the Rain', cargo:5},
+  {title:'Ch.3 Oil for the Last Light', cargo:1}, {title:'Ch.4 Bells Across the Flood', cargo:7},
+  {title:'Ch.5 Pearls at Dead Low', cargo:4}, {title:'Ch.6 The Atlas Complete', cargo:8}];
+const VILLAGER_LINES = {
+  ebb:['The flats give up clams at ebb — and wraiths. Mind both.',
+       'Gate wheels turn easier before the water takes them.',
+       'Pearl beds show at dead low. Glinting, see?'],
+  flood:['Roads are rivers now. The wraiths hate deep water, bless it.',
+         'Close a sluice and the flat behind it stays walkable a while.',
+         'Bottles wash up after every flood. Someone writes to the sea.'],
+  night:['Lamp oil is dear. Deliver dry and we pay gladly.',
+         'The Drowned Bell rings when the flats empty. Swing true.']};
+const GATE_COUNT=8, BOTTLE_COUNT=12, PEARL_COUNT=10;
 
 // ===================== Seeded RNG & Noise =====================
 function mulberry32(a){return function(){a|=0;a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);
@@ -80,7 +108,7 @@ const idx=(x,y)=>y*W+x;
 const inB=(x,y)=>x>=0&&y>=0&&x<W&&y<H;
 function heightAtPx(px,py){const x=clamp(Math.floor(px/TS),0,W-1),y=clamp(Math.floor(py/TS),0,H-1);
   return height[idx(x,y)]}
-let harbors=[],landmarks=[],houses=[],trees=[];
+let harbors=[],landmarks=[],houses=[],trees=[],gates=[],buoys=[],bottles=[],pearlBeds=[];
 function generateWorld(){
   rng=mulberry32(SEED);
   const islands=[];for(let i=0;i<14;i++)islands.push({x:18+rng()*(W-36),y:14+rng()*(H-28),r:16+rng()*30,h:0.5+rng()*0.55});
@@ -113,6 +141,31 @@ function generateWorld(){
     for(const {j} of near){const key=Math.min(i,j)+'-'+Math.max(i,j);if(linked.has(key))continue;
       linked.add(key);layCauseway(a,harbors[j]);}
   });
+  // guaranteed main route (method 21): chain every harbor to the next so
+  // the six-chapter anchor route is always traversable, then fill around it
+  for(let i=0;i<harbors.length-1;i++){const key=i+'-'+(i+1);
+    if(!linked.has(key)){linked.add(key);layCauseway(harbors[i],harbors[i+1]);}}
+  // golden buoys mark the main route every few tiles of causeway
+  buoys=[];for(let i=0;i<harbors.length-1;i++){const a=harbors[i],b=harbors[i+1];
+    const n=Math.max(2,Math.floor(dist(a.x,a.y,b.x,b.y)/260));
+    for(let s=1;s<n;s++)buoys.push({x:lerp(a.x,b.x,s/n),y:lerp(a.y,b.y,s/n)});}
+  // sluice gates sit on causeways: close one and the flat behind it
+  // stays walkable into the flood — the tide as a puzzle key
+  gates=[];guard=0;
+  while(gates.length<GATE_COUNT&&guard++<5000){
+    const x=8+Math.floor(rng()*(W-16)),y=8+Math.floor(rng()*(H-16));
+    if(!road[idx(x,y)])continue;
+    if(gates.some(g=>dist(g.tx,g.ty,x,y)<30))continue;
+    if(harbors.some(h=>dist(h.tx,h.ty,x,y)<12))continue;
+    gates.push({tx:x,ty:y,x:(x+0.5)*TS,y:(y+0.5)*TS,open:true,hold:0});}
+  // message bottles wash onto shores; pearl beds glint on the flats
+  bottles=[];pearlBeds=[];guard=0;
+  while((bottles.length<BOTTLE_COUNT||pearlBeds.length<PEARL_COUNT)&&guard++<8000){
+    const x=6+Math.floor(rng()*(W-12)),y=6+Math.floor(rng()*(H-12)),h=height[idx(x,y)];
+    if(bottles.length<BOTTLE_COUNT&&h>0.44&&h<0.52)
+      bottles.push({x:(x+0.5)*TS,y:(y+0.5)*TS,found:false});
+    else if(pearlBeds.length<PEARL_COUNT&&h>0.40&&h<0.46)
+      pearlBeds.push({x:(x+0.5)*TS,y:(y+0.5)*TS,ready:true,t:0});}
   // houses clustered at harbors, trees on pinewood, landmarks on high/coast tiles
   houses=[];for(const hb of harbors)for(let i=0;i<9;i++){
     const a=rng()*Math.PI*2,r=18+rng()*64,x=hb.x+Math.cos(a)*r,y=hb.y+Math.sin(a)*r;
@@ -151,7 +204,9 @@ const G={state:'title',time:0,tidePhase:0.12,dayPhase:0.32,weather:0,weatherT:70
   coins:40,rep:0,deliveries:0,boatTier:0,upgrades:{},feats:new Set(),soak:0,
   contract:null,offers:[],panel:null,upgradeChoices:[],toast:'',toastT:0,
   result:null,resultT:0,muted:false,shake:0,hitStop:0,zoom:1,camX:0,camY:0,
-  waypoint:null,rescues:0,visitedCount:0,stormWarned:false};
+  waypoint:null,rescues:0,visitedCount:0,stormWarned:false,
+  hp:5,maxHp:5,hurtT:0,swingT:0,trauma:0,hitStopT:0,chapter:0,chapterDone:false,
+  bottlesFound:0,pearls:0,wraithKills:0,dialogue:null,dialogueT:0};
 const player={x:0,y:0,vx:0,vy:0,face:1,mode:'walk',speed:0,walkCycle:0};
 function waterLevel(phase=G.tidePhase){
   const base=0.455+0.085*Math.sin(phase*Math.PI*2-Math.PI/2);
@@ -162,14 +217,25 @@ function tideStage(phase=G.tidePhase){
   return rising?(lvl<0?4:5):(lvl>0?2:1);}
 function secondsToStage(target){for(let s=1;s<TIDE_PERIOD;s+=2)
   if(tideStage((G.tidePhase+s/TIDE_PERIOD)%1)===target)return s;return TIDE_PERIOD}
-function depthAtPx(px,py,phase=G.tidePhase){return waterLevel(phase)-heightAtPx(px,py)}
+function depthAtPx(px,py,phase=G.tidePhase){
+  let d=waterLevel(phase)-heightAtPx(px,py);
+  // a closed sluice holds the flood off its flat: depth drops locally,
+  // so a drowned road behind the gate stays walkable a while longer
+  for(const g of gates)if(!g.open&&dist(px,py,g.x,g.y)<120)d-=0.075;
+  return d}
 function isRoadPx(px,py){const x=clamp(Math.floor(px/TS),0,W-1),y=clamp(Math.floor(py/TS),0,H-1);
   return road[idx(x,y)]===1}
 
 // ===================== Harbor Schedules & Ecology =====================
-let villagers=[],caravans=[],birds=[],crabs=[];
+let villagers=[],caravans=[],birds=[],crabs=[],wraiths=[];
 function spawnLife(){
-  villagers=[];caravans=[];birds=[];crabs=[];
+  villagers=[];caravans=[];birds=[];crabs=[];wraiths=[];
+  // tide wraiths haunt the flats at ebb and drown back at flood: the
+  // tide fights for you if you time the crossing (one verb, third use)
+  for(let i=0;i<16;i++){const hb=harbors[i%harbors.length];
+    const def=WRAITHS[i%7===6?2:i%3===2?1:0];
+    wraiths.push({x:hb.x+(rng()-0.5)*700,y:hb.y+(rng()-0.5)*700,vx:0,vy:0,
+      home:{x:hb.x,y:hb.y},def,hp:def.hp,state:'lurk',windup:0,hurtT:0,seed:rng()*9});}
   for(const hb of harbors)for(let i=0;i<6;i++)
     villagers.push({x:hb.x+(rng()-0.5)*90,y:hb.y+(rng()-0.5)*90,tx:0,ty:0,t:rng()*4,
       harbor:hb,hue:Math.floor(rng()*360),job:['clam digger','net mender','ferrywoman','lamp keeper','kelp farmer','chart seller'][i]});
@@ -201,6 +267,7 @@ function updateLife(dt){
   for(const b of birds){b.a+=Math.sin(G.time*0.4+b.flap)*0.35*dt;b.flap+=dt*9;
     b.x+=Math.cos(b.a)*b.s*dt;b.y+=Math.sin(b.a)*b.s*dt;
     if(b.x<0)b.x+=W*TS;if(b.x>W*TS)b.x-=W*TS;if(b.y<0)b.y+=H*TS;if(b.y>H*TS)b.y-=H*TS;}
+  updateWraiths(dt,lvl);
   for(const cr of crabs){cr.t-=dt;
     if(cr.t<=0){cr.t=1+rng()*3;const hb=harbors[Math.floor(rng()*harbors.length)];
       cr.tx=hb.x+(rng()-0.5)*220;cr.ty=hb.y+(rng()-0.5)*220;}
@@ -209,12 +276,100 @@ function updateLife(dt){
     else{cr.x=cr.tx;cr.y=cr.ty}}
 }
 
+// ---- Wraith AI: decide (FSM) / steer (weighted forces) / tide escape ----
+// decide outputs intent only; steering blends seek+separation+wander by
+// the species table; deep water flips intent to flee — flood is a weapon.
+function updateWraiths(dt,lvl){
+  for(const w of wraiths){if(w.hp<=0)continue;
+    if(w.hurtT>0)w.hurtT-=dt;
+    const dP=dist(w.x,w.y,player.x,player.y),depth=depthAtPx(w.x,w.y);
+    // decide
+    if(depth>0.05)w.state='flee';
+    else if(w.state==='windup'){w.windup-=dt;
+      if(w.windup<=0){w.state='lunge';
+        if(dP<64&&G.hurtT<=0&&G.state==='play'){G.hp-=w.def.dmg;G.hurtT=1.1;
+          feedback('medium',player.x,player.y,'#ff8a7a','-'+w.def.dmg+' ❤');
+          player.vx+=(player.x-w.x)/(dP||1)*260;player.vy+=(player.y-w.y)/(dP||1)*260;
+          if(G.hp<=0){G.hp=G.maxHp;G.coins=Math.max(0,G.coins-30);
+            player.x=harbors[0].x+30;player.y=harbors[0].y+40;
+            toast('🌊 The tide spat you back at '+harbors[0].name+' — 30 coins lost');}}}}
+    else if(dP<58&&G.state==='play'){w.state='windup';w.windup=0.55}
+    else if(dP<340)w.state='chase'; else w.state='lurk';
+    // steer
+    let fx=0,fy=0;
+    if(w.state==='chase'||w.state==='lunge'){
+      fx+=(player.x-w.x)/(dP||1)*w.def.seek;fy+=(player.y-w.y)/(dP||1)*w.def.seek;}
+    if(w.state==='flee'){const dH=dist(w.x,w.y,w.home.x,w.home.y)||1;
+      fx+=(w.home.x-w.x)/dH*1.6;fy+=(w.home.y-w.y)/dH*1.6;}
+    if(w.state==='lurk'){fx+=Math.sin(G.time*0.7+w.seed)*w.def.wander;
+      fy+=Math.cos(G.time*0.6+w.seed*2)*w.def.wander;}
+    for(const o of wraiths){if(o===w||o.hp<=0)continue;
+      const d=dist(w.x,w.y,o.x,o.y);
+      if(d>0&&d<54){fx+=(w.x-o.x)/d*w.def.sep;fy+=(w.y-o.y)/d*w.def.sep;}}
+    const fm=Math.hypot(fx,fy)||1,sp=w.def.speed*(w.state==='windup'?0.15:w.state==='lunge'?2.1:1);
+    w.vx=lerp(w.vx,fx/fm*sp,1-Math.pow(0.01,dt));
+    w.vy=lerp(w.vy,fy/fm*sp,1-Math.pow(0.01,dt));
+    w.x=clamp(w.x+w.vx*dt,30,W*TS-30);w.y=clamp(w.y+w.vy*dt,30,H*TS-30);
+    if(depth>0.09&&w.state==='flee'&&rng()<dt*0.25){ // drowned back by flood
+      w.hp=w.def.hp;w.x=w.home.x+(rng()-0.5)*500;w.y=w.home.y+(rng()-0.5)*500;}}
+}
+// ---- Juice tiers (method 23): one feedback() entry, trauma^2 shake ----
+const FEEDBACK={small:{trauma:0.12,stop:0,parts:8},medium:{trauma:0.34,stop:0.045,parts:20},
+  large:{trauma:0.62,stop:0.09,parts:44}};
+function feedback(tier,x,y,col,label){
+  const f=FEEDBACK[tier];G.trauma=Math.min(1,G.trauma+f.trauma);
+  if(f.stop>0)G.hitStopT=Math.max(G.hitStopT,f.stop);
+  juice(x,y,col,f.parts);
+  if(label)floaters.push({x,y:y-26,txt:label,t:0,col});}
+function swingOar(){
+  if(G.swingT>0||G.state!=='play'||G.panel)return;G.swingT=0.42;sfx('splash');
+  const reach=G.upgrades.oar?118:92,dmg=G.upgrades.oar?2:1;
+  let hit=false;
+  for(const w of wraiths){if(w.hp<=0)continue;
+    if(dist(player.x,player.y,w.x,w.y)<reach){hit=true;w.hp-=dmg;w.hurtT=0.25;
+      w.vx+=(w.x-player.x)*3.2;w.vy+=(w.y-player.y)*3.2;
+      if(w.hp<=0){G.wraithKills++;G.coins+=w.def.loot;
+        feedback('large',w.x,w.y,'#b8f2c8','+'+w.def.loot+' 🪙 '+w.def.kind+' banished');
+        earnFeat('Wraith Bane');if(G.wraithKills>=8)earnFeat('Tide Duelist');
+        setTimeout(()=>{w.hp=w.def.hp;w.x=w.home.x+(rng()-0.5)*600;
+          w.y=w.home.y+(rng()-0.5)*600},20000);}
+      else feedback('medium',w.x,w.y,'#ffe9b8','');}}
+  if(!hit)feedback('small',player.x+player.face*30,player.y,'#cfeef7','');}
+function interact(){
+  if(G.state!=='play'||G.panel)return;
+  for(const g of gates)if(dist(player.x,player.y,g.x,g.y)<86){
+    g.open=!g.open;g.hold=G.upgrades.key?150:75;
+    feedback('medium',g.x,g.y,'#ffd76a',g.open?'🌊 sluice open':'🚪 sluice closed — flat held dry');
+    earnFeat('Gatekeeper');sfx('bell');return;}
+  for(const b of bottles)if(!b.found&&dist(player.x,player.y,b.x,b.y)<52){
+    b.found=true;G.bottlesFound++;G.coins+=18;
+    feedback('medium',b.x,b.y,'#bfe3f2','🍾 bottle post '+G.bottlesFound+'/'+BOTTLE_COUNT+' +18 🪙');
+    earnFeat('Bottle Post');sfx('coin');return;}
+  for(const p of pearlBeds)if(p.ready&&depthAtPx(p.x,p.y)<0.01&&dist(player.x,player.y,p.x,p.y)<56){
+    p.ready=false;p.t=180;G.pearls++;G.coins+=26;
+    feedback('medium',p.x,p.y,'#ffe9f4','🦪 pearl +26 🪙 ('+G.pearls+')');
+    earnFeat('Pearl Diver');sfx('coin');return;}
+  let best=null,bd=78;
+  for(const v of villagers){const d=dist(player.x,player.y,v.x,v.y);
+    if(d<bd){bd=d;best=v}}
+  if(best){const night=G.dayPhase>0.78||G.dayPhase<0.22;
+    const pool=night?VILLAGER_LINES.night:waterLevel()<0.45?VILLAGER_LINES.ebb:VILLAGER_LINES.flood;
+    G.dialogue={who:best.job+' of '+best.harbor.name,
+      line:pool[Math.floor(rng()*pool.length)]};G.dialogueT=5;sfx('bell');}}
+
 // ===================== Cargo Contracts & Route Planner =====================
 function nearestHarbor(x,y){let best=null,bd=1e9;for(const hb of harbors){
   const d=dist(x,y,hb.x,hb.y);if(d<bd){bd=d;best=hb}}return{hb:best,d:bd}}
 function makeOffers(){
   const from=nearestHarbor(player.x,player.y).hb;G.offers=[];
-  const dests=harbors.filter(h=>h!==from).sort(()=>rng()-0.5).slice(0,3);
+  // main-route chapter first: the guaranteed anchor chain, in order
+  if(!G.chapterDone){const ch=CHAPTERS[G.chapter];
+    const to=harbors[(G.chapter+1)%harbors.length],cargo=CARGOES[ch.cargo];
+    const d=dist(from.x,from.y,to.x,to.y);
+    G.offers.push({from,to,cargo,dist:d,chapter:ch.title,
+      pay:Math.round(cargo.base*1.6+d/TS*1.5+G.rep*2),
+      deadline:G.time+240+d/8,risk:'MAIN ROUTE'});}
+  const dests=harbors.filter(h=>h!==from).sort(()=>rng()-0.5).slice(0,G.chapterDone?3:2);
   for(const to of dests){const cargo=CARGOES[Math.floor(rng()*CARGOES.length)];
     const d=dist(from.x,from.y,to.x,to.y);
     G.offers.push({from,to,cargo,dist:d,
@@ -238,11 +393,16 @@ function completeDelivery(){
   const tier=G.rep>=14?2:G.rep>=6?1:0;
   if(tier>G.boatTier){G.boatTier=tier;toast('⛵ New boat unlocked: '+BOATS[tier].name);
     if(tier===2)earnFeat('Tide Runner Boat');}
-  juice(player.x,player.y,'#ffd76a',42);sfx('deliver');
+  feedback('large',player.x,player.y,'#ffd76a','+'+pay+' 🪙 GRADE '+grade);sfx('deliver');
+  if(c.chapter){G.chapter++;
+    if(G.chapter>=CHAPTERS.length){G.chapterDone=true;earnFeat('Main Route Done');
+      toast('✦ MAIN ROUTE COMPLETE — the atlas is charted end to end');}
+    else toast('✦ '+c.chapter+' done — next: '+CHAPTERS[G.chapter].title);}
   G.upgradeChoices=[...UPGRADES].sort(()=>rng()-0.5).slice(0,3);G.panel='upgrade';makeOffers();
 }
 function applyUpgrade(u){G.upgrades[u.id]=(G.upgrades[u.id]||0)+1;
   if(u.id==='purse')G.coins+=60; if(u.id==='rep')G.rep+=2;
+  if(u.id==='heart'){G.maxHp++;G.hp=G.maxHp;}
   G.panel=null;toast(u.icon+' '+u.name+' fitted');sfx('upgrade');}
 function earnFeat(name){if(!G.feats.has(name)){G.feats.add(name);
   if(G.state==='play')toast('🏅 Feat: '+name);}}
@@ -328,6 +488,15 @@ function updateWorld(dt){
     if(G.weather===3&&prev!==3)toast('⛈ Storm surge — the flood comes early and higher!');
     else if(G.weather!==prev)toast(WEATHERS[G.weather].icon+' Weather: '+WEATHERS[G.weather].name);}
   if(G.toastT>0)G.toastT-=dt; if(G.resultT>0)G.resultT-=dt;
+  if(G.swingT>0)G.swingT-=dt; if(G.hurtT>0)G.hurtT-=dt;
+  if(G.dialogueT>0){G.dialogueT-=dt;if(G.dialogueT<=0)G.dialogue=null;}
+  G.trauma=Math.max(0,G.trauma-dt*1.6);
+  for(const g of gates)if(!g.open){g.hold-=dt;
+    if(g.hold<=0){g.open=true;if(dist(player.x,player.y,g.x,g.y)<420)
+      toast('🌊 A sluice gate gave way — the flood takes the flat back');}}
+  for(const p of pearlBeds)if(!p.ready){p.t-=dt;if(p.t<=0)p.ready=true;}
+  for(const f of floaters){f.t+=dt;f.y-=34*dt;}
+  floaters=floaters.filter(f=>f.t<1.6);
   G.shake*=Math.pow(0.001,dt);
   for(const p of particles){p.t+=dt;p.x+=p.vx*dt;p.y+=p.vy*dt;p.vy+=190*dt}
   particles=particles.filter(p=>p.t<p.life);
@@ -383,7 +552,13 @@ function drawWorld(){
         ctx.beginPath();ctx.arc(sx+s/2,sy+s/2,2.4*z,0,6.29);ctx.fill();}
     }
   }
-  drawRoute();drawHouses();drawLandmarks();drawLife();drawPlayer();
+  drawRoute();drawProps();drawHouses();drawLandmarks();drawLife();drawWraiths();drawPlayer();
+  ctx.textAlign='center';
+  for(const f of floaters){ctx.globalAlpha=clamp(1.6-f.t,0,1);
+    ctx.font='bold 16px Georgia';ctx.fillStyle=f.col;
+    ctx.strokeStyle='rgba(6,30,44,.85)';ctx.lineWidth=3.4;
+    ctx.strokeText(f.txt,w2sX(f.x),w2sY(f.y));ctx.fillText(f.txt,w2sX(f.x),w2sY(f.y));}
+  ctx.globalAlpha=1;
   for(const p of particles){ctx.globalAlpha=1-p.t/p.life;ctx.fillStyle=p.col;
     ctx.beginPath();ctx.arc(w2sX(p.x),w2sY(p.y),p.r*z,0,6.29);ctx.fill();}
   ctx.globalAlpha=1;
@@ -512,6 +687,75 @@ function drawPerson(x,y,hue,z,bob=0){
   ctx.fillStyle=`hsl(${hue},55%,46%)`;roundRect(sx-6*z,sy-8*z,12*z,16*z,5*z);ctx.fill();
   ctx.fillStyle='#f2c79b';ctx.beginPath();ctx.arc(sx,sy-14*z,6*z,0,6.29);ctx.fill();
   ctx.fillStyle=`hsl(${hue},60%,30%)`;ctx.beginPath();ctx.arc(sx,sy-16.5*z,6.2*z,Math.PI,0);ctx.fill();}
+function drawProps(){
+  const z=G.zoom;
+  for(const b of buoys){const sx=w2sX(b.x),sy=w2sY(b.y);
+    if(sx<-30||sy<-30||sx>VW+30||sy>VH+30)continue;
+    const bobY=Math.sin(G.time*2.4+b.x*0.01)*2.4*z;
+    ctx.fillStyle='#c8452c';ctx.beginPath();
+    ctx.moveTo(sx-7*z,sy+bobY+6*z);ctx.lineTo(sx+7*z,sy+bobY+6*z);
+    ctx.lineTo(sx,sy+bobY-11*z);ctx.fill();
+    ctx.fillStyle='#ffd76a';ctx.beginPath();ctx.arc(sx,sy+bobY-13*z,3.2*z,0,6.29);ctx.fill();}
+  for(const g of gates){const sx=w2sX(g.x),sy=w2sY(g.y);
+    if(sx<-160||sy<-120||sx>VW+160||sy>VH+120)continue;
+    if(!g.open){ctx.fillStyle='rgba(217,184,120,.30)';
+      ctx.beginPath();ctx.arc(sx,sy,120*z,0,6.29);ctx.fill();
+      ctx.strokeStyle='rgba(255,215,106,.65)';ctx.setLineDash([7*z,6*z]);
+      ctx.lineWidth=2.4*z;ctx.beginPath();ctx.arc(sx,sy,120*z,0,6.29);ctx.stroke();
+      ctx.setLineDash([]);}
+    ctx.fillStyle='#5b4630';
+    ctx.fillRect(sx-34*z,sy-30*z,9*z,44*z);ctx.fillRect(sx+25*z,sy-30*z,9*z,44*z);
+    ctx.fillRect(sx-38*z,sy-38*z,76*z,9*z);
+    ctx.fillStyle=g.open?'rgba(120,90,55,.45)':'#8a6a42';
+    const drop=g.open?-16:4;
+    for(let i=0;i<5;i++)ctx.fillRect(sx+(-27+i*12)*z,sy+(drop)*z,9*z,34*z);
+    ctx.strokeStyle='#ffd76a';ctx.lineWidth=3*z;ctx.beginPath();
+    ctx.arc(sx,sy-46*z,10*z,0,6.29);ctx.stroke();
+    ctx.beginPath();ctx.moveTo(sx-10*z,sy-46*z);ctx.lineTo(sx+10*z,sy-46*z);
+    ctx.moveTo(sx,sy-56*z);ctx.lineTo(sx,sy-36*z);ctx.stroke();
+    ctx.font=`bold ${13*z}px Georgia`;ctx.textAlign='center';
+    ctx.fillStyle='#fff';ctx.strokeStyle='rgba(6,30,44,.85)';ctx.lineWidth=3.4;
+    const tag=g.open?'🚪 SLUICE GATE — F to close':'🚪 HELD DRY '+Math.ceil(g.hold)+'s — F to open';
+    ctx.strokeText(tag,sx,sy-64*z);ctx.fillText(tag,sx,sy-64*z);}
+  for(const b of bottles){if(b.found)continue;const sx=w2sX(b.x),sy=w2sY(b.y);
+    if(sx<-30||sy<-30||sx>VW+30||sy>VH+30)continue;
+    ctx.font=`${19*z}px serif`;ctx.textAlign='center';
+    ctx.fillText('🍾',sx,sy+Math.sin(G.time*3+b.x)*2.4*z);}
+  for(const p of pearlBeds){if(!p.ready||depthAtPx(p.x,p.y)>0.01)continue;
+    const sx=w2sX(p.x),sy=w2sY(p.y);
+    if(sx<-30||sy<-30||sx>VW+30||sy>VH+30)continue;
+    ctx.font=`${20*z}px serif`;ctx.textAlign='center';
+    ctx.fillText('🦪',sx,sy);
+    ctx.fillStyle=`rgba(255,240,250,${0.5+0.5*Math.sin(G.time*4+p.x)})`;
+    ctx.beginPath();ctx.arc(sx+7*z,sy-9*z,3*z,0,6.29);ctx.fill();}}
+function drawWraiths(){
+  const z=G.zoom;
+  for(const w of wraiths){if(w.hp<=0)continue;
+    const sx=w2sX(w.x),sy=w2sY(w.y);
+    if(sx<-80||sy<-80||sx>VW+80||sy>VH+80)continue;
+    const depth=depthAtPx(w.x,w.y);
+    ctx.globalAlpha=depth>0.05?0.4:0.94;
+    if(w.state==='windup'){ // telegraph ring: difficulty you can read
+      ctx.strokeStyle='rgba(255,90,80,.9)';ctx.lineWidth=3;
+      ctx.beginPath();ctx.arc(sx,sy,(58-40*(0.55-w.windup)/0.55)*z,0,6.29);ctx.stroke();
+      ctx.font=`bold ${17*z}px Georgia`;ctx.textAlign='center';ctx.fillStyle='#ff9a8a';
+      ctx.fillText('!',sx,sy-40*z);}
+    const bobY=Math.sin(G.time*5+w.seed)*3*z;
+    ctx.fillStyle=w.hurtT>0?'#ffffff':w.def.col;
+    ctx.beginPath();ctx.moveTo(sx-15*z,sy+16*z+bobY);
+    ctx.quadraticCurveTo(sx-17*z,sy-20*z+bobY,sx,sy-26*z+bobY);
+    ctx.quadraticCurveTo(sx+17*z,sy-20*z+bobY,sx+15*z,sy+16*z+bobY);
+    for(let i=0;i<4;i++)ctx.lineTo(sx+(11-i*7)*z,sy+(9+((i%2)*7))*z+bobY);
+    ctx.fill();
+    ctx.fillStyle='#ffe9b8';
+    ctx.beginPath();ctx.arc(sx-5.5*z,sy-13*z+bobY,2.8*z,0,6.29);
+    ctx.arc(sx+5.5*z,sy-13*z+bobY,2.8*z,0,6.29);ctx.fill();
+    if(w.def.kind==='Drowned Bell'){ctx.font=`${19*z}px serif`;ctx.textAlign='center';
+      ctx.fillText('🔔',sx,sy-30*z+bobY);}
+    ctx.globalAlpha=1;
+    if(w.hp<w.def.hp){ctx.fillStyle='rgba(6,30,44,.7)';
+      ctx.fillRect(sx-16*z,sy-38*z,32*z,5*z);
+      ctx.fillStyle='#ff8a7a';ctx.fillRect(sx-16*z,sy-38*z,32*z*w.hp/w.def.hp,5*z);}}}
 function drawLife(){
   const lvl=waterLevel();
   for(const cr of crabs){if(lvl>=0.45)break;const sx=w2sX(cr.x),sy=w2sY(cr.y);
@@ -543,6 +787,13 @@ function drawLife(){
 }
 function drawPlayer(){
   const sx=w2sX(player.x),sy=w2sY(player.y),z=G.zoom;
+  if(G.hurtT>0.7){ctx.strokeStyle='rgba(255,90,80,.8)';ctx.lineWidth=4;
+    ctx.beginPath();ctx.arc(sx,sy,30*z,0,6.29);ctx.stroke();}
+  if(G.swingT>0.18){const p=(0.42-G.swingT)/0.24;
+    ctx.strokeStyle=`rgba(255,240,200,${1-p})`;ctx.lineWidth=7*z;ctx.lineCap='round';
+    ctx.beginPath();ctx.arc(sx,sy,(G.upgrades.oar?104:82)*z,
+      player.face>0?-1.2+p*2.2:Math.PI+1.2-p*2.2,
+      player.face>0?-0.4+p*2.2:Math.PI+0.4-p*2.2,player.face<0);ctx.stroke();}
   if(player.mode==='boat'){
     ctx.save();ctx.translate(sx,sy);ctx.scale(z*player.face,z);
     ctx.strokeStyle='rgba(255,255,255,.5)';ctx.lineWidth=2;
@@ -604,7 +855,8 @@ function drawHUD(){
   const hrs=Math.floor(G.dayPhase*24),mins=Math.floor((G.dayPhase*24%1)*60);
   panel(VW/2-235,14,470,46);ctx.textAlign='center';ctx.fillStyle='#fff';
   ctx.font='bold 16px Georgia';
-  ctx.fillText('🪙 '+G.coins+'    ⚜ Rep '+G.rep+'    📦 '+G.deliveries+
+  ctx.fillText('❤️'.repeat(Math.max(0,G.hp))+'🖤'.repeat(Math.max(0,G.maxHp-G.hp))+
+    '  🪙 '+G.coins+'    ⚜ Rep '+G.rep+'    📦 '+G.deliveries+
     '    '+(hrs<6||hrs>19?'🌙':'☀')+' '+String(hrs).padStart(2,'0')+':'+String(mins).padStart(2,'0')+
     '    '+WEATHERS[G.weather].icon+' '+WEATHERS[G.weather].name, VW/2,43);
   // --- contract tracker / offers hint (top-right)
@@ -626,10 +878,23 @@ function drawHUD(){
     ctx.fillText('9 cargoes · 12 harbors · the road',VW-314,66);
     ctx.fillText('is a river twice a day.',VW-314,88);
     ctx.fillText('🏅 Feats '+G.feats.size+'/'+FEATS.length+'   seed '+SEED,VW-314,112);}
+  // main-route chapter tracker under the contract panel
+  panel(VW-330,140,316,56);ctx.textAlign='left';ctx.font='bold 13.5px Georgia';
+  ctx.fillStyle='#ffd76a';
+  ctx.fillText(G.chapterDone?'✦ MAIN ROUTE COMPLETE':'✦ '+(CHAPTERS[G.chapter]?CHAPTERS[G.chapter].title:''),
+    VW-314,163);
+  ctx.fillStyle='#bfe3f2';ctx.font='12.5px Georgia';
+  ctx.fillText('🍾 bottles '+G.bottlesFound+'/'+BOTTLE_COUNT+'   🦪 pearls '+G.pearls+
+    '   👻 wraiths '+G.wraithKills+' banished',VW-314,184);
+  if(G.dialogue){panel(VW/2-330,VH-150,660,84);ctx.textAlign='left';
+    ctx.fillStyle='#ffd76a';ctx.font='bold 15px Georgia';
+    ctx.fillText('💬 '+G.dialogue.who,VW/2-306,VH-118);
+    ctx.fillStyle='#fff';ctx.font='italic 16.5px Georgia';
+    wrapText('“'+G.dialogue.line+'”',VW/2-306,VH-90,610,21);}
   drawMinimap();
   // --- bottom help strip
   panel(14,VH-44,760,32);ctx.textAlign='left';ctx.fillStyle='#dff4fd';ctx.font='13.5px Georgia';
-  ctx.fillText('WASD walk / sail · click set route · E contract board · M map · H help · P pause · wheel zoom',28,VH-23);
+  ctx.fillText('WASD walk / sail · SPACE swing oar · F gate / talk / gather · E contracts · M map · H help · P pause',28,VH-23);
   if(G.toastT>0){ctx.globalAlpha=clamp(G.toastT,0,1);
     ctx.font='bold 19px Georgia';const tw=ctx.measureText(G.toast).width;
     panel(VW/2-tw/2-18,74,tw+36,40);ctx.textAlign='center';ctx.fillStyle='#ffe9b8';
@@ -689,7 +954,9 @@ function drawPanels(){
       ctx.font='bold 17px Georgia';ctx.fillStyle='#274b5c';
       ctx.fillText(o.to.name,cx+cw/2,cy+140);
       ctx.font='14.5px Georgia';ctx.fillStyle='#47606e';
-      ctx.fillText(Math.round(o.dist/TS)+' tiles · '+o.risk,cx+cw/2,cy+166);
+      if(o.chapter){ctx.fillStyle='#a83a2e';ctx.font='bold 13.5px Georgia';
+        ctx.fillText('✦ '+o.chapter,cx+cw/2,cy+156);ctx.fillStyle='#47606e';ctx.font='14.5px Georgia';}
+      ctx.fillText(Math.round(o.dist/TS)+' tiles · '+o.risk,cx+cw/2,cy+176);
       ctx.fillText('deadline '+Math.round((o.deadline-G.time)/60)+' min',cx+cw/2,cy+188);
       const legs=routeLegs(o.from.x,o.from.y,o.to.x,o.to.y);
       const sail=legs.filter(l=>l.kind==='sail').length,soak=legs.filter(l=>l.kind==='soak').length;
@@ -719,7 +986,7 @@ function drawPanels(){
   if(G.panel==='map'){ctx.fillStyle='rgba(4,20,32,.55)';ctx.fillRect(0,0,VW,VH);drawMinimap(true);}
   if(G.panel==='help'||G.state==='title'){
     ctx.fillStyle='rgba(4,20,32,.45)';ctx.fillRect(0,0,VW,VH);
-    const w=780,h=G.state==='title'?520:440,x=VW/2-w/2,y=VH/2-h/2;
+    const w=780,h=G.state==='title'?610:530,x=VW/2-w/2,y=VH/2-h/2;
     panel(x,y,w,h);ctx.textAlign='center';
     ctx.fillStyle='#ffd76a';ctx.font='bold 52px Georgia';
     ctx.fillText('LOWTIDE ATLAS',VW/2,y+72);
@@ -734,7 +1001,10 @@ function drawPanels(){
       '📋  E at a harbor — contract board; route legs are coloured by forecast tide',
       '🗺  M atlas · click sets a route · wheel zoom · P pause · H help',
       '🏮  Villagers gather at ebb, boat home at flood, light lamps at night',
-      '🌊  Stranded caravans pay rescuers. Storm surges flood roads early.'];
+      '🌊  Stranded caravans pay rescuers. Storm surges flood roads early.',
+      '🚪  F closes sluice gates — hold a flat dry into the flood. Talk, gather too.',
+      '👻  Tide wraiths hunt the ebb flats; SPACE swings your oar. Flood drowns them.',
+      '✦  Follow the golden buoys: six main-route chapters, harbor to harbor.'];
     lines.forEach((l,i)=>ctx.fillText(l,x+70,y+182+i*33));
     ctx.textAlign='center';ctx.fillStyle='#ffd76a';ctx.font='bold 21px Georgia';
     ctx.fillText(G.state==='title'?'▶  CLICK OR PRESS ENTER TO SET OUT':'Press H / Esc to return',
@@ -754,6 +1024,8 @@ addEventListener('keydown',e=>{const k=e.key.toLowerCase();keys[k]=true;
   if(k==='p'||k==='escape'){
     if(G.panel){G.panel=null;return}
     G.state=G.state==='pause'?'play':'pause';return}
+  if(k==='f'){interact();return}
+  if(k===' '||k==='j'){swingOar();return}
   if(k==='h'){G.panel=G.panel==='help'?null:'help';return}
   if(k==='m'){G.panel=G.panel==='map'?null:'map';return}
   if(k==='e'){if(G.panel==='board')G.panel=null;
@@ -789,7 +1061,13 @@ function setupDemo(scene){
     G.coins=214;G.rep=8;G.deliveries=6;G.boatTier=1;G.visitedCount=7;
     harbors.slice(0,7).forEach(h=>h.visited=true);G.zoom=0.82;
     G.feats.add('Walked a Causeway');G.feats.add('Sailed a Road');
-    toast('🌊 FLOOD — the causeway is a river now. Sail it.');}
+    // v2 in frame: a closed sluice holding its flat dry + wraiths fleeing flood
+    if(gates[0]){gates[0].x=player.x+230;gates[0].y=player.y-120;
+      gates[0].open=false;gates[0].hold=64;}
+    wraiths.slice(0,4).forEach((w,i)=>{w.x=player.x-170+i*95;w.y=player.y+150+(i%2)*55;
+      w.state=i===1?'windup':'chase';w.windup=0.3;});
+    G.chapter=2;G.bottlesFound=5;G.pearls=3;G.wraithKills=4;
+    toast('🌊 FLOOD — sail the road, or close a sluice and walk it dry');}
   if(scene===2){ // whole atlas at ebb
     G.tidePhase=0.98;G.dayPhase=0.4;G.weather=0;G.zoom=Math.min(VW/(W*TS),VH/(H*TS))*1.02;
     player.x=W*TS/2;player.y=H*TS/2;explored.fill(1);G.visitedCount=12;
@@ -810,6 +1088,9 @@ function setupDemo(scene){
     harbors.slice(0,9).forEach(h=>h.visited=true);
     G.result={grade:'S',pay:144,cargo:CARGOES[4],to:harbors[1],soak:0.02,late:false};G.resultT=99;
     G.upgradeChoices=[UPGRADES[0],UPGRADES[2],UPGRADES[5]];G.panel=null;
+    G.chapter=4;G.bottlesFound=9;G.pearls=6;G.wraithKills=7;
+    G.dialogue={who:'lamp keeper of '+lm.name,
+      line:'The Drowned Bell rings when the flats empty. Swing true.'};G.dialogueT=99;
     toast('🏮 Night delivery — lamps lit, cargo dry');}
   G.camX=player.x;G.camY=player.y;
   const cx=Math.floor(player.x/TS),cy=Math.floor(player.y/TS);
@@ -826,10 +1107,13 @@ if(params.get('demo')==='1'&&demoScene>=1&&demoScene<=4)setupDemo(demoScene);
 let last=performance.now(),acc=0;
 function frame(now){requestAnimationFrame(frame);
   let dt=Math.min(0.1,(now-last)/1000);last=now;
-  if(G.state!=='pause'){acc+=dt;const step=1/60;
+  // hit-stop: one manager owns the freeze; trauma decays in real time
+  if(G.hitStopT>0){G.hitStopT-=dt;G.trauma=Math.max(0,G.trauma-dt*1.6);}
+  else if(G.state!=='pause'){acc+=dt;const step=1/60;
     while(acc>=step){updateWorld(step);acc-=step;}}
   ctx.save();
-  if(G.shake>0.1)ctx.translate((rng()-0.5)*G.shake,(rng()-0.5)*G.shake);
+  const shakeAmp=G.trauma*G.trauma*16+G.shake; // trauma^2: small hits barely move
+  if(shakeAmp>0.1)ctx.translate((rng()-0.5)*shakeAmp,(rng()-0.5)*shakeAmp);
   drawWorld();ctx.restore();
   if(G.state!=='title')drawHUD();
   drawPanels();

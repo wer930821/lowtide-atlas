@@ -1,7 +1,12 @@
-// LOWTIDE ATLAS v2 — the road is a river twice a day: walk it at ebb, sail
+// LOWTIDE ATLAS v3 — the road is a river twice a day: walk it at ebb, sail
 // it at flood, close a sluice to hold it dry, let the flood drown wraiths.
 // 7 tides x 6 biomes x 12 harbors x 9 cargoes x 5 weathers = 22,680 crossings,
-// plus 8 sluice gates, 3 wraith species, 6 main-route chapters, 18 feats.
+// plus 8 sluice gates, 3 wraith species, 6 main-route chapters, 21 feats.
+// v3 adds a two-axis ledger: delivery pay is chips, 15 ledger charms in
+// 5 slots add chips or multiply the stack (slot order matters, R rotates),
+// settlement lights each charm in order; a state-driven first-90-seconds
+// tutorial; New Atlas prestige for a permanent ledger multiplier; touch
+// drag-to-move with on-screen buttons; localStorage progress.
 // Entry for make.fun best-open-world-game-20261224-0000. The game itself is
 // game/index.html (single offline file, Canvas 2D, no network requests);
 // this program hands game/ + screenshots/ in and writes the dossier.

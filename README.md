@@ -7,7 +7,8 @@
 **LOWTIDE ATLAS — the road is a river twice a day: walk it at ebb, sail it
 at flood, close a sluice to hold it dry, and let the flood drown the
 wraiths · 7 tides × 6 biomes × 12 harbors × 9 cargoes × 5 weathers ·
-8 sluice gates · 3 wraith species · 6 main-route chapters**
+8 sluice gates · 3 wraith species · 6 main-route chapters ·
+15 ledger charms × 5 slots: chips × MULT**
 
 An open-world tide-courier game in a single offline HTML file. A seeded
 archipelago of 12 harbor villages is joined by causeways whose decks sit in
@@ -29,7 +30,10 @@ surges flood the roads early.
 | Contracts | 9 cargoes with soak risk, deadlines, pay by distance, S/A/B/C grading |
 | Ecology | 72 villagers on readable tide schedules, 7 caravans, gulls, crabs, fireflies |
 | Weather | 5 weathers incl. storm surge that raises the flood |
-| Progression | reputation, 12 stacking upgrades (pick 1 of 3), 18 feats, fog-of-war atlas |
+| Progression | reputation, 12 stacking upgrades (pick 1 of 3), 21 feats, fog-of-war atlas, localStorage save |
+| Two-axis ledger | pay is chips; 15 charms in 5 slots add chips or multiply (slot 1/5 special, R rotates); charm draft every 2nd delivery; settlement lights each charm in slot order; live chips × MULT projection on HUD and contract cards |
+| First 90 seconds | state-driven tutorial: walk → board → accept → cross by tide → close a gate → swing, one verb at a time with target markers |
+| Prestige | finish the main route, press N: New Atlas reset keeps charms/feats, permanent +25% ledger MULT per level, new seed |
 | One verb, four uses | the tide moves you, opens roads, drowns wraiths, solves sluice gates |
 | Sluice gates | 8 gates: close one to hold its flat walkable into the flood (timed hold) |
 | Wraith combat | 3 species, one FSM (lurk/chase/windup/lunge/flee) + steering-weight table, telegraphed attacks, oar swing, hearts |
@@ -48,8 +52,9 @@ mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts
 ```
 
 Controls: WASD/arrows walk & sail · SPACE swing oar · F gate/talk/gather ·
-click set route · E contract board · 1–3 pick card · M atlas · H help ·
-P pause · wheel zoom.
+click set route · E contract board · 1–3 pick card · R rotate charms ·
+N New Atlas prestige (after main route) · M atlas · H help · P pause ·
+wheel zoom · touch: drag to move, on-screen E/F/swing buttons.
 Demo scenes for screenshots: `game/index.html?demo=1&scene=1..4`.
 
 ---

@@ -17,6 +17,13 @@ canvas{display:block;width:100vw;height:100vh;cursor:crosshair}
    wraiths and solves sluice gates. 8 gates, 3 wraith species (FSM +
    steering weights), 6 main-route chapters on a guaranteed anchor chain,
    12 message bottles, 10 pearl beds, 12 upgrades, 18 feats.
+   v3: two-axis ledger scoring (method 24) — delivery pay is CHIPS,
+   15 ledger charms in 5 slots add chips or MULTIPLY, settlement lights
+   each charm in slot order so the build visibly detonates; a state-
+   driven first-90-seconds tutorial teaches walk/sail/gate/swing by
+   doing (method 27); finishing the main route offers a New Atlas
+   prestige reset for a permanent ledger multiplier (method 26);
+   touch drag-to-move plus on-screen buttons complete the input paths.
    ===================================================================== */
 
 // ===================== Data-Driven Content Tables =====================
@@ -64,7 +71,8 @@ const UPGRADES = [
 const FEATS = ['First Delivery','Walked a Causeway','Sailed a Road','Night Courier','Storm Runner',
   'Dry Cargo S','Five Harbors','All 12 Harbors','Tide Runner Boat','Ten Deliveries',
   'Rescued a Caravan','Charted the Atlas','Gatekeeper','Wraith Bane','Bottle Post',
-  'Pearl Diver','Main Route Done','Tide Duelist'];
+  'Pearl Diver','Main Route Done','Tide Duelist',
+  'Tide Apprentice','Ledger Baron','New Atlas'];
 // v2: one verb, four uses — the tide moves you, opens roads, fights for
 // you (wraiths drown at flood) and solves gates. Same water, new decisions.
 const WRAITHS = [ // steering-weight table: one FSM, three species
@@ -85,6 +93,36 @@ const VILLAGER_LINES = {
   night:['Lamp oil is dear. Deliver dry and we pay gladly.',
          'The Drowned Bell rings when the flats empty. Swing true.']};
 const GATE_COUNT=8, BOTTLE_COUNT=12, PEARL_COUNT=10;
+// v3 two-axis ledger (method 24): pay is chips (additive), charms either
+// add chips or multiply the whole stack. 5 slots force trade-offs, slot
+// ORDER matters (First Light wants slot 1, Second Bell wants slot 5 —
+// press R to rotate), and rare stacks (storm x night x bell) break runs.
+const CHARM_SLOTS=5;
+const CHARMS=[
+  {id:'dryledger', name:'Dry Ledger',       icon:'📒', desc:'+35 chips if cargo <8% soaked'},
+  {id:'firstlight',name:'First Light',      icon:'🌅', desc:'+40 chips while in slot 1'},
+  {id:'secondbell',name:'Second Bell',      icon:'🔔', desc:'x2 MULT while in slot 5'},
+  {id:'floodrunner',name:'Flood Runner',    icon:'🌊', desc:'x1.5 MULT if you sailed more than walked'},
+  {id:'ebbwalker', name:'Ebb Walker',       icon:'🥾', desc:'+25 chips if you walked more than sailed'},
+  {id:'wraitthtax',name:'Wraith Tax',       icon:'👻', desc:'+20 chips per wraith banished this trip (max 3)'},
+  {id:'gatetithe', name:"Gatekeeper's Tithe",icon:'🚪',desc:'x1.4 MULT if you closed a sluice this trip'},
+  {id:'nightfreight',name:'Night Freight',  icon:'🏮', desc:'x1.6 MULT for night deliveries'},
+  {id:'stormledger',name:'Storm Ledger',    icon:'⚡', desc:'x1.8 MULT delivering in a storm surge'},
+  {id:'pearlstd',  name:'Pearl Standard',   icon:'🦪', desc:'+8 chips per pearl held (max 5)'},
+  {id:'bottlepost',name:'Bottle Postmark',  icon:'🍾', desc:'+4 chips per bottle found (max 8)'},
+  {id:'chapterseal',name:'Chapter Seal',    icon:'⭐', desc:'x1.5 MULT on main-route chapters'},
+  {id:'longhaul',  name:'Long Haul',        icon:'🧭', desc:'+1 chip per 10 tiles of route'},
+  {id:'fragile',   name:'Fragile Premium',  icon:'🔮', desc:'x1.3 MULT for near-waterproof cargo'},
+  {id:'saltheart', name:'Salt Heart Ledger',icon:'❤️', desc:'+30 chips at full hearts'}];
+// v3 first 90 seconds (method 27): teach one verb, let it succeed, then
+// add the next. State-driven — a step clears when the player DOES it.
+const TUTORIAL=[
+  {text:'WASD / arrows — walk the dry causeway',            verb:'walk'},
+  {text:'E at the harbor — open the contract board',        verb:'board'},
+  {text:'Pick a contract card (click or 1-3)',              verb:'accept'},
+  {text:'Cross by tide: walk it dry, or sail the same road flooded', verb:'cross'},
+  {text:'F by a sluice gate — close it, hold the flat dry', verb:'gate'},
+  {text:'SPACE — swing your oar at the tide wraiths',       verb:'swing'}];
 
 // ===================== Seeded RNG & Noise =====================
 function mulberry32(a){return function(){a|=0;a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);
@@ -206,7 +244,10 @@ const G={state:'title',time:0,tidePhase:0.12,dayPhase:0.32,weather:0,weatherT:70
   result:null,resultT:0,muted:false,shake:0,hitStop:0,zoom:1,camX:0,camY:0,
   waypoint:null,rescues:0,visitedCount:0,stormWarned:false,
   hp:5,maxHp:5,hurtT:0,swingT:0,trauma:0,hitStopT:0,chapter:0,chapterDone:false,
-  bottlesFound:0,pearls:0,wraithKills:0,dialogue:null,dialogueT:0};
+  bottlesFound:0,pearls:0,wraithKills:0,dialogue:null,dialogueT:0,
+  charms:['dryledger','ebbwalker','floodrunner'],charmChoices:[],trip:null,
+  atlasLv:0,bestLedger:0,tut:-1,tutT:0,tutStart:null,gatesClosed:0,swings:0,
+  boardOpened:false,touchMode:false};
 const player={x:0,y:0,vx:0,vy:0,face:1,mode:'walk',speed:0,walkCycle:0};
 function waterLevel(phase=G.tidePhase){
   const base=0.455+0.085*Math.sin(phase*Math.PI*2-Math.PI/2);
@@ -322,13 +363,13 @@ function feedback(tier,x,y,col,label){
   juice(x,y,col,f.parts);
   if(label)floaters.push({x,y:y-26,txt:label,t:0,col});}
 function swingOar(){
-  if(G.swingT>0||G.state!=='play'||G.panel)return;G.swingT=0.42;sfx('splash');
+  if(G.swingT>0||G.state!=='play'||G.panel)return;G.swingT=0.42;G.swings++;sfx('splash');
   const reach=G.upgrades.oar?118:92,dmg=G.upgrades.oar?2:1;
   let hit=false;
   for(const w of wraiths){if(w.hp<=0)continue;
     if(dist(player.x,player.y,w.x,w.y)<reach){hit=true;w.hp-=dmg;w.hurtT=0.25;
       w.vx+=(w.x-player.x)*3.2;w.vy+=(w.y-player.y)*3.2;
-      if(w.hp<=0){G.wraithKills++;G.coins+=w.def.loot;
+      if(w.hp<=0){G.wraithKills++;if(G.trip)G.trip.kills++;G.coins+=w.def.loot;
         feedback('large',w.x,w.y,'#b8f2c8','+'+w.def.loot+' 🪙 '+w.def.kind+' banished');
         earnFeat('Wraith Bane');if(G.wraithKills>=8)earnFeat('Tide Duelist');
         setTimeout(()=>{w.hp=w.def.hp;w.x=w.home.x+(rng()-0.5)*600;
@@ -339,6 +380,7 @@ function interact(){
   if(G.state!=='play'||G.panel)return;
   for(const g of gates)if(dist(player.x,player.y,g.x,g.y)<86){
     g.open=!g.open;g.hold=G.upgrades.key?150:75;
+    if(!g.open){G.gatesClosed++;if(G.trip)G.trip.gates++;}
     feedback('medium',g.x,g.y,'#ffd76a',g.open?'🌊 sluice open':'🚪 sluice closed — flat held dry');
     earnFeat('Gatekeeper');sfx('bell');return;}
   for(const b of bottles)if(!b.found&&dist(player.x,player.y,b.x,b.y)<52){
@@ -356,6 +398,82 @@ function interact(){
     const pool=night?VILLAGER_LINES.night:waterLevel()<0.45?VILLAGER_LINES.ebb:VILLAGER_LINES.flood;
     G.dialogue={who:best.job+' of '+best.harbor.name,
       line:pool[Math.floor(rng()*pool.length)]};G.dialogueT=5;sfx('bell');}}
+
+// ===================== Two-Axis Ledger: Chips x Mult (method 24) =====================
+// The build detonates because the axes multiply each other: chips from
+// the route, mult from the charms you chose to carry in 5 slots.
+const charmById=id=>CHARMS.find(c=>c.id===id);
+function evalCharm(id,slot,ctx){ // -> {chips,mult} actually earned this trip
+  const t=ctx.trip||{sail:0,walk:0,kills:0,gates:0};
+  switch(id){
+    case 'dryledger':  return ctx.soak<0.08?{chips:35}:{ };
+    case 'firstlight': return slot===0?{chips:40}:{ };
+    case 'secondbell': return slot===CHARM_SLOTS-1?{mult:2}:{ };
+    case 'floodrunner':return t.sail>t.walk&&t.sail>4?{mult:1.5}:{ };
+    case 'ebbwalker':  return t.walk>=t.sail&&t.walk>4?{chips:25}:{ };
+    case 'wraitthtax': return t.kills?{chips:20*Math.min(3,t.kills)}:{ };
+    case 'gatetithe':  return t.gates?{mult:1.4}:{ };
+    case 'nightfreight':return ctx.night?{mult:1.6}:{ };
+    case 'stormledger':return ctx.storm?{mult:1.8}:{ };
+    case 'pearlstd':   return G.pearls?{chips:8*Math.min(5,G.pearls)}:{ };
+    case 'bottlepost': return G.bottlesFound?{chips:4*Math.min(8,G.bottlesFound)}:{ };
+    case 'chapterseal':return ctx.chapter?{mult:1.5}:{ };
+    case 'longhaul':   return {chips:Math.floor(ctx.distTiles/10)};
+    case 'fragile':    return ctx.cargoSoak<=0.1?{mult:1.3}:{ };
+    case 'saltheart':  return G.hp>=G.maxHp?{chips:30}:{ };
+  }return {};}
+function computeLedger(contract,ctx){
+  let chips=contract.pay,mult={S:1.5,A:1.25,B:1,C:0.6}[ctx.grade]||1;
+  const lines=[{label:'base pay — '+contract.cargo.name,txt:contract.pay+' chips',kind:'chips'}];
+  G.charms.forEach((id,slot)=>{const c=charmById(id),ev=evalCharm(id,slot,ctx);
+    if(ev.chips){chips+=ev.chips;
+      lines.push({label:c.icon+' '+c.name,txt:'+'+ev.chips+' chips',kind:'chips'});}
+    if(ev.mult){mult*=ev.mult;
+      lines.push({label:c.icon+' '+c.name,txt:'x'+ev.mult+' MULT',kind:'mult'});}});
+  lines.push({label:'grade '+ctx.grade,txt:'x'+({S:1.5,A:1.25,B:1,C:0.6}[ctx.grade]||1)+' MULT',kind:'mult'});
+  const repMult=1+G.rep*0.02,atlasMult=1+0.25*G.atlasLv;
+  if(G.rep>0){mult*=repMult;
+    lines.push({label:'⚜ reputation '+G.rep,txt:'x'+repMult.toFixed(2)+' MULT',kind:'mult'});}
+  if(G.atlasLv>0){mult*=atlasMult;
+    lines.push({label:'✦ New Atlas lv.'+G.atlasLv,txt:'x'+atlasMult.toFixed(2)+' MULT',kind:'mult'});}
+  return {chips,mult,total:Math.round(chips*mult),lines};}
+function ledgerCtx(contract,grade){
+  return {soak:G.soak,grade:grade||(G.soak<0.08?'S':G.soak<0.3?'A':G.soak<0.65?'B':'C'),
+    night:G.dayPhase>0.78||G.dayPhase<0.22,storm:G.weather===3,
+    chapter:!!contract.chapter,cargoSoak:contract.cargo.soak,
+    distTiles:contract.dist/TS,trip:G.trip};}
+function draftCharms(){
+  const pool=CHARMS.filter(c=>!G.charms.includes(c.id));
+  if(!pool.length)return false;
+  G.charmChoices=[...pool].sort(()=>rng()-0.5).slice(0,3);G.panel='charm';return true;}
+function applyCharm(c){
+  if(G.charms.length<CHARM_SLOTS)G.charms.push(c.id);
+  else{const out=charmById(G.charms[0]);G.charms[0]=c.id;
+    toast('⚖ '+c.name+' replaces '+out.name+' (slots full — R rotates)');}
+  G.panel=null;sfx('upgrade');saveGame();
+  if(G.charms.length>=CHARM_SLOTS)toast('⚖ Ledger full: '+G.charms.length+'/'+CHARM_SLOTS+' charms — R rotates slots');}
+function rotateCharms(){if(G.charms.length>1){G.charms.push(G.charms.shift());
+  toast('⚖ Charms rotated — slot order matters');sfx('bell');}}
+// Prestige (method 26): chart a New Atlas — reset the run, keep charms
+// and feats, gain a permanent ledger multiplier. The wall becomes a door.
+function prestigeAtlas(){
+  G.atlasLv++;SEED+=1013;rng=mulberry32(SEED);
+  explored.fill(0);generateWorld();spawnLife();
+  G.coins=40;G.rep=0;G.deliveries=0;G.boatTier=0;G.upgrades={};G.contract=null;
+  G.chapter=0;G.chapterDone=false;G.visitedCount=0;G.hp=G.maxHp;G.soak=0;
+  player.x=harbors[0].x+30;player.y=harbors[0].y+40;player.vx=player.vy=0;
+  G.camX=player.x;G.camY=player.y;makeOffers();earnFeat('New Atlas');
+  toast('✦ NEW ATLAS lv.'+G.atlasLv+' — permanent x'+(1+0.25*G.atlasLv).toFixed(2)+' ledger MULT');
+  feedback('large',player.x,player.y,'#ffd76a','✦ NEW ATLAS');sfx('deliver');saveGame();}
+// progress persists across visits: feats, charms, atlas level, best ledger
+function saveGame(){try{localStorage.setItem('lowtide-atlas-save',JSON.stringify(
+  {feats:[...G.feats],charms:G.charms,atlasLv:G.atlasLv,bestLedger:G.bestLedger,
+   tutDone:G.tut<0}));}catch(e){}}
+function loadGame(){try{const s=JSON.parse(localStorage.getItem('lowtide-atlas-save'));
+  if(!s)return;G.feats=new Set(s.feats||[]);G.atlasLv=s.atlasLv||0;
+  G.bestLedger=s.bestLedger||0;
+  if(Array.isArray(s.charms)&&s.charms.length)G.charms=s.charms.filter(id=>charmById(id));
+  if(s.tutDone)G.tut=-1;}catch(e){}}
 
 // ===================== Cargo Contracts & Route Planner =====================
 function nearestHarbor(x,y){let best=null,bd=1e9;for(const hb of harbors){
@@ -377,35 +495,45 @@ function makeOffers(){
       deadline:G.time+150+d/9,risk:cargo.soak>0.7?'SOAK RISK':cargo.soak>0.3?'keep dry':'waterproof'});}
 }
 function acceptOffer(i){if(!G.offers[i])return;G.contract=G.offers[i];G.soak=0;G.panel=null;
+  G.trip={sail:0,walk:0,wade:0,kills:0,gates:0,dist:0};
   G.waypoint={x:G.contract.to.x,y:G.contract.to.y};
   toast(G.contract.cargo.icon+' Deliver '+G.contract.cargo.name+' to '+G.contract.to.name);sfx('accept');}
 function completeDelivery(){
   const c=G.contract,late=G.time>c.deadline;
   const grade=G.soak<0.08&&!late?'S':G.soak<0.3&&!late?'A':G.soak<0.65?'B':'C';
-  const mult={S:1.5,A:1.25,B:1,C:0.6}[grade],pay=Math.round(c.pay*mult);
+  // two-axis settlement: chips stack additively, charms multiply the stack
+  const led=computeLedger(c,ledgerCtx(c,grade)),pay=led.total;
   G.coins+=pay;G.rep+=grade==='S'?3:grade==='A'?2:1;G.deliveries++;
+  if(led.mult>=4)earnFeat('Ledger Baron');
+  if(pay>G.bestLedger){G.bestLedger=pay;}
   if(G.deliveries===1)earnFeat('First Delivery');
   if(G.deliveries>=10)earnFeat('Ten Deliveries');
   if(grade==='S')earnFeat('Dry Cargo S');
   if(G.dayPhase>0.78||G.dayPhase<0.22)earnFeat('Night Courier');
   if(G.weather===3)earnFeat('Storm Runner');
-  G.result={grade,pay,cargo:c.cargo,to:c.to,soak:G.soak,late};G.resultT=6;G.contract=null;
+  G.result={grade,pay,cargo:c.cargo,to:c.to,soak:G.soak,late,
+    chips:led.chips,mult:led.mult,lines:led.lines,elapsed:0};
+  G.resultT=5.2;G.contract=null;G.trip=null;saveGame();
   const tier=G.rep>=14?2:G.rep>=6?1:0;
   if(tier>G.boatTier){G.boatTier=tier;toast('⛵ New boat unlocked: '+BOATS[tier].name);
     if(tier===2)earnFeat('Tide Runner Boat');}
   feedback('large',player.x,player.y,'#ffd76a','+'+pay+' 🪙 GRADE '+grade);sfx('deliver');
   if(c.chapter){G.chapter++;
     if(G.chapter>=CHAPTERS.length){G.chapterDone=true;earnFeat('Main Route Done');
-      toast('✦ MAIN ROUTE COMPLETE — the atlas is charted end to end');}
+      toast('✦ MAIN ROUTE COMPLETE — press N to chart a New Atlas (permanent ledger MULT)');}
     else toast('✦ '+c.chapter+' done — next: '+CHAPTERS[G.chapter].title);}
-  G.upgradeChoices=[...UPGRADES].sort(()=>rng()-0.5).slice(0,3);G.panel='upgrade';makeOffers();
+  G.upgradeChoices=[...UPGRADES].sort(()=>rng()-0.5).slice(0,3);
+  G.panel='result';makeOffers(); // settlement first: watch the charms light up
 }
+function advanceAfterResult(){if(G.panel==='result')G.panel='upgrade';}
 function applyUpgrade(u){G.upgrades[u.id]=(G.upgrades[u.id]||0)+1;
   if(u.id==='purse')G.coins+=60; if(u.id==='rep')G.rep+=2;
   if(u.id==='heart'){G.maxHp++;G.hp=G.maxHp;}
-  G.panel=null;toast(u.icon+' '+u.name+' fitted');sfx('upgrade');}
+  G.panel=null;toast(u.icon+' '+u.name+' fitted');sfx('upgrade');
+  // every second delivery also drafts a ledger charm (pick 1 of 3)
+  if(G.deliveries%2===0)draftCharms();}
 function earnFeat(name){if(!G.feats.has(name)){G.feats.add(name);
-  if(G.state==='play')toast('🏅 Feat: '+name);}}
+  if(G.state==='play')toast('🏅 Feat: '+name);saveGame();}}
 function toast(msg){G.toast=msg;G.toastT=4.2}
 // Route preview: sample the line and colour each leg by what the tide
 // will be doing when you get there — brown walk, blue sail, red soak.
@@ -440,11 +568,12 @@ function sfx(kind){if(G.muted)return;try{
 }catch(e){}}
 
 // ===================== Player Movement: Walk It or Sail It =====================
-const keys={};
+const keys={};let touchVec=null;
 function updatePlayer(dt){
   let ax=0,ay=0;
   if(keys['arrowleft']||keys['a'])ax-=1; if(keys['arrowright']||keys['d'])ax+=1;
   if(keys['arrowup']||keys['w'])ay-=1; if(keys['arrowdown']||keys['s'])ay+=1;
+  if(touchVec&&(ax===0&&ay===0)){ax=touchVec.x;ay=touchVec.y;} // touch path is complete too
   const depth=depthAtPx(player.x,player.y);
   const wasMode=player.mode;
   player.mode=depth>0.035?'boat':depth>0.004?'wade':'walk';
@@ -456,14 +585,18 @@ function updatePlayer(dt){
         :155*(1+0.2*(G.upgrades.boots||0));
   if(player.mode==='boat'&&depth<0.09&&!G.upgrades.hull)top*=0.62; // shallows drag
   if(ax||ay){const m=Math.hypot(ax,ay);ax/=m;ay/=m;player.face=ax<0?-1:ax>0?1:player.face;
-    player.vx+=ax*620*dt;player.vy+=ay*620*dt;}
-  const fr=Math.pow(player.mode==='boat'?0.35:0.0001,dt);
+    const acc=player.mode==='boat'?620:950;
+    player.vx+=ax*acc*dt;player.vy+=ay*acc*dt;}
+  const fr=Math.pow(player.mode==='boat'?0.35:0.001,dt);
   player.vx*=fr;player.vy*=fr;
   const sp=Math.hypot(player.vx,player.vy);
   if(sp>top){player.vx*=top/sp;player.vy*=top/sp}
   const nx=clamp(player.x+player.vx*dt,20,W*TS-20),ny=clamp(player.y+player.vy*dt,20,H*TS-20);
   if(heightAtPx(nx,ny)<0.90||depthAtPx(nx,ny)>0){player.x=nx;player.y=ny}
   player.speed=Math.hypot(player.vx,player.vy);player.walkCycle+=player.speed*dt*0.055;
+  if(G.trip){G.trip.dist+=player.speed*dt;
+    if(player.mode==='boat')G.trip.sail+=dt;
+    else if(player.mode==='wade')G.trip.wade+=dt; else G.trip.walk+=dt;}
   if(player.speed>40&&rng()<0.5)splash(player.x,player.y,player.mode==='boat'?3:1);
   // cargo soaks while wading; the wrap upgrade slows it
   if(G.contract&&player.mode==='wade')
@@ -479,15 +612,46 @@ function updatePlayer(dt){
   for(let y=cy-R;y<=cy+R;y++)for(let x=cx-R;x<=cx+R;x++)
     if(inB(x,y)&&dist(x,y,cx,cy)<=R)explored[idx(x,y)]=1;
 }
+// first 90 seconds (method 27): one verb at a time, cleared by DOING it;
+// a generous timeout advances anyway so nobody is ever stuck in school
+function updateTutorial(dt){
+  if(G.tut<0||G.state!=='play')return;
+  G.tutT+=dt;const verb=TUTORIAL[G.tut].verb;let done=false;
+  if(verb==='walk')done=G.tutStart&&dist(player.x,player.y,G.tutStart.x,G.tutStart.y)>80;
+  if(verb==='board')done=G.boardOpened||!!G.contract;
+  if(verb==='accept')done=!!G.contract;
+  if(verb==='cross')done=player.mode==='boat'||(G.trip&&G.trip.dist>520);
+  if(verb==='gate')done=G.gatesClosed>0;
+  if(verb==='swing')done=G.swings>0;
+  if(done||G.tutT>40){G.tut++;G.tutT=0;sfx('coin');
+    if(G.tut>=TUTORIAL.length){G.tut=-1;earnFeat('Tide Apprentice');
+      toast('✦ Tide Apprentice — the atlas is yours. Mind the tide table.');
+      saveGame();}
+    else toast('✦ '+(G.tut+1)+'/'+TUTORIAL.length+' — '+TUTORIAL[G.tut].text);}}
+function tutorialTarget(){
+  if(G.tut<0)return null;const verb=TUTORIAL[G.tut].verb;
+  if(verb==='board'||verb==='accept')return nearestHarbor(player.x,player.y).hb;
+  if(verb==='cross')return G.contract?G.contract.to:null;
+  if(verb==='gate'){let best=null,bd=1e9;
+    for(const g of gates){const d=dist(player.x,player.y,g.x,g.y);
+      if(d<bd){bd=d;best=g}}return best;}
+  if(verb==='swing'){let best=null,bd=1e9;
+    for(const w of wraiths){if(w.hp<=0)continue;
+      const d=dist(player.x,player.y,w.x,w.y);if(d<bd){bd=d;best=w}}return best;}
+  return null;}
 function updateWorld(dt){
   G.time+=dt;G.tidePhase=(G.tidePhase+dt/TIDE_PERIOD)%1;
+  updateTutorial(dt);
+  if(G.panel==='result'&&G.result){G.result.elapsed+=dt;G.resultT-=dt;
+    if(G.resultT<=0)advanceAfterResult();}
   G.dayPhase=(G.dayPhase+dt/DAY_PERIOD)%1;
   G.weatherT-=dt;
   if(G.weatherT<=0){G.weatherT=75+rng()*70;const prev=G.weather;
     G.weather=Math.floor(rng()*WEATHERS.length);
     if(G.weather===3&&prev!==3)toast('⛈ Storm surge — the flood comes early and higher!');
     else if(G.weather!==prev)toast(WEATHERS[G.weather].icon+' Weather: '+WEATHERS[G.weather].name);}
-  if(G.toastT>0)G.toastT-=dt; if(G.resultT>0)G.resultT-=dt;
+  if(G.toastT>0)G.toastT-=dt;
+  if(G.resultT>0&&G.panel!=='result')G.resultT-=dt;
   if(G.swingT>0)G.swingT-=dt; if(G.hurtT>0)G.hurtT-=dt;
   if(G.dialogueT>0){G.dialogueT-=dt;if(G.dialogueT<=0)G.dialogue=null;}
   G.trauma=Math.max(0,G.trauma-dt*1.6);
@@ -891,24 +1055,78 @@ function drawHUD(){
     ctx.fillText('💬 '+G.dialogue.who,VW/2-306,VH-118);
     ctx.fillStyle='#fff';ctx.font='italic 16.5px Georgia';
     wrapText('“'+G.dialogue.line+'”',VW/2-306,VH-90,610,21);}
+  drawLedger();
   drawMinimap();
+  // --- tutorial banner: one verb, state-driven, with a target marker
+  if(G.tut>=0&&G.state==='play'&&G.panel!=='result'){
+    const step=TUTORIAL[G.tut],bw=640,bx=VW/2-bw/2,by=VH-118;
+    panel(bx,by,bw,58);ctx.textAlign='center';
+    ctx.fillStyle='#ffd76a';ctx.font='bold 13px Georgia';
+    ctx.fillText('✦ FIRST TIDE '+(G.tut+1)+'/'+TUTORIAL.length+'  '+
+      '●'.repeat(G.tut+1)+'○'.repeat(TUTORIAL.length-G.tut-1),VW/2,by+21);
+    ctx.fillStyle='#fff';ctx.font='bold 17.5px Georgia';
+    ctx.fillText(step.text,VW/2,by+46);
+    const tg=tutorialTarget();
+    if(tg){const sx=w2sX(tg.x),sy=w2sY(tg.y),pulse=1+0.25*Math.sin(G.time*5);
+      if(sx>30&&sx<VW-30&&sy>30&&sy<VH-30){
+        ctx.strokeStyle='#ffd76a';ctx.lineWidth=3;
+        ctx.beginPath();ctx.arc(sx,sy,26*pulse,0,6.29);ctx.stroke();
+        ctx.fillStyle='#ffd76a';ctx.font='bold 20px Georgia';
+        ctx.fillText('▼',sx,sy-34*pulse);}
+      else{const a=Math.atan2(sy-VH/2,sx-VW/2);
+        const ex=clamp(sx,44,VW-44),ey=clamp(sy,44,VH-70);
+        ctx.save();ctx.translate(ex,ey);ctx.rotate(a);
+        ctx.fillStyle='#ffd76a';ctx.beginPath();
+        ctx.moveTo(18*pulse,0);ctx.lineTo(-10,-11);ctx.lineTo(-10,11);
+        ctx.closePath();ctx.fill();ctx.restore();
+        ctx.fillStyle='#ffe9b8';ctx.font='bold 12.5px Georgia';
+        ctx.fillText(Math.round(dist(player.x,player.y,tg.x,tg.y)/TS)+' tiles',ex,ey+30);}}}
+  // --- touch buttons (shown once a touch is seen; every verb reachable)
+  if(G.touchMode){const btns=[['E',()=>{if(!G.contract&&!G.panel){makeOffers();G.panel='board';G.boardOpened=true;}}],
+      ['F',()=>interact()],['⚔',()=>swingOar()]];
+    btns.forEach((b,i)=>{const bx=VW-66,by=300+i*84;
+      ctx.fillStyle='rgba(7,32,47,.8)';ctx.beginPath();ctx.arc(bx,by,34,0,6.29);ctx.fill();
+      ctx.strokeStyle='rgba(255,215,106,.7)';ctx.lineWidth=2;ctx.stroke();
+      ctx.fillStyle='#ffe9b8';ctx.font='bold 22px Georgia';ctx.textAlign='center';
+      ctx.fillText(b[0],bx,by+8);
+      clickZones.push({x:bx-36,y:by-36,w:72,h:72,fn:b[1]});});}
   // --- bottom help strip
-  panel(14,VH-44,760,32);ctx.textAlign='left';ctx.fillStyle='#dff4fd';ctx.font='13.5px Georgia';
-  ctx.fillText('WASD walk / sail · SPACE swing oar · F gate / talk / gather · E contracts · M map · H help · P pause',28,VH-23);
+  panel(14,VH-44,860,32);ctx.textAlign='left';ctx.fillStyle='#dff4fd';ctx.font='13.5px Georgia';
+  ctx.fillText('WASD walk / sail · SPACE swing · F gate/talk · E contracts · R rotate charms · M map · H help · P pause',28,VH-23);
   if(G.toastT>0){ctx.globalAlpha=clamp(G.toastT,0,1);
     ctx.font='bold 19px Georgia';const tw=ctx.measureText(G.toast).width;
     panel(VW/2-tw/2-18,74,tw+36,40);ctx.textAlign='center';ctx.fillStyle='#ffe9b8';
     ctx.fillText(G.toast,VW/2,101);ctx.globalAlpha=1;}
-  if(G.result&&G.resultT>0&&G.panel!=='upgrade'){const r=G.result;
-    panel(VW/2-190,128,380,104);ctx.textAlign='center';
-    ctx.fillStyle='#ffd76a';ctx.font='bold 30px Georgia';
-    ctx.fillText('DELIVERED — GRADE '+r.grade,VW/2,166);
-    ctx.fillStyle='#fff';ctx.font='16px Georgia';
-    ctx.fillText(r.cargo.icon+' '+r.cargo.name+' → '+r.to.name+'   +'+r.pay+' 🪙',VW/2,194);
-    ctx.fillStyle='#bfe3f2';ctx.font='13.5px Georgia';
-    ctx.fillText('soaked '+Math.round(r.soak*100)+'%'+(r.late?' · late':' · on time')+
-      ' · pick an upgrade card',VW/2,216);}
+  if(G.chapterDone&&G.state==='play'&&!G.panel){
+    panel(VW/2-300,74,600,38);ctx.textAlign='center';ctx.fillStyle='#ffe9b8';
+    ctx.font='bold 16px Georgia';
+    ctx.fillText('✦ Main route charted — press N: New Atlas prestige (permanent ledger MULT)',VW/2,99);}
 }
+// ledger panel (method 24): chips x mult, live-projected, 5 charm slots
+function drawLedger(){
+  panel(14,172,300,114);ctx.textAlign='left';
+  ctx.fillStyle='#ffd76a';ctx.font='bold 14px Georgia';
+  ctx.fillText('⚖ LEDGER — chips × MULT',28,194);
+  let chips=0,mult=1,projected=null;
+  if(G.contract){const led=computeLedger(G.contract,ledgerCtx(G.contract));
+    chips=led.chips;mult=led.mult;projected=led.total;}
+  else{const dummy={pay:0,cargo:CARGOES[0],dist:0};
+    const led=computeLedger(dummy,ledgerCtx(dummy));
+    chips=led.chips;mult=led.mult;}
+  ctx.fillStyle='#fff';ctx.font='bold 23px Georgia';
+  ctx.fillText(chips+' × '+mult.toFixed(2),28,224);
+  ctx.font='bold 14px Georgia';ctx.fillStyle=projected?'#8ff0b3':'#9fd8ef';
+  ctx.fillText(projected?'→ '+projected+' 🪙 now':'take a contract',168,224);
+  for(let i=0;i<CHARM_SLOTS;i++){const sx=28+i*54,sy=232;
+    const id=G.charms[i],c=id?charmById(id):null;
+    ctx.fillStyle=c?'rgba(255,246,224,.95)':'rgba(255,255,255,.12)';
+    roundRect(sx,sy,46,34,8);ctx.fill();
+    ctx.strokeStyle=i===0||i===CHARM_SLOTS-1?'#ffd76a':'rgba(255,255,255,.35)';
+    ctx.lineWidth=i===0||i===CHARM_SLOTS-1?2.2:1.2;ctx.stroke();
+    ctx.textAlign='center';ctx.font='19px serif';
+    ctx.fillText(c?c.icon:'·',sx+23,sy+24);
+    ctx.fillStyle='#9fd8ef';ctx.font='bold 9.5px Georgia';
+    ctx.fillText('SLOT '+(i+1),sx+23,sy+45);ctx.textAlign='left';}}
 function drawMinimap(big=false){
   const mw=big?Math.min(VW*0.72,880):252,mh=mw*H/W;
   const x=big?VW/2-mw/2:VW-mw-14,y=big?VH/2-mh/2:VH-mh-56;
@@ -962,8 +1180,13 @@ function drawPanels(){
       const sail=legs.filter(l=>l.kind==='sail').length,soak=legs.filter(l=>l.kind==='soak').length;
       ctx.fillText('now: '+Math.round(sail/legs.length*100)+'% sail · '+
         Math.round(soak/legs.length*100)+'% soak',cx+cw/2,cy+210);
+      ctx.fillStyle='#47606e';ctx.font='13.5px Georgia';
+      const proj=computeLedger(o,{soak:0,grade:'A',night:G.dayPhase>0.78||G.dayPhase<0.22,
+        storm:G.weather===3,chapter:!!o.chapter,cargoSoak:o.cargo.soak,
+        distTiles:o.dist/TS,trip:{sail:0,walk:0,kills:0,gates:0}});
+      ctx.fillText('⚖ '+proj.chips+' chips × '+proj.mult.toFixed(2)+' MULT',cx+cw/2,cy+226);
       ctx.fillStyle='#1d7a4f';ctx.font='bold 21px Georgia';
-      ctx.fillText('🪙 '+o.pay+'   ['+(i+1)+']',cx+cw/2,cy+238);
+      ctx.fillText('🪙 ~'+proj.total+'   ['+(i+1)+']',cx+cw/2,cy+248);
       clickZones.push({x:cx,y:cy,w:cw,h:ch,fn:()=>acceptOffer(i)});});
     ctx.fillStyle='#dff4fd';ctx.font='14px Georgia';
     ctx.fillText('Click a card or press 1–3 · E / Esc to close',VW/2,y+h-20);}
@@ -982,7 +1205,52 @@ function drawPanels(){
       ctx.fillText('['+(i+1)+']  owned ×'+(G.upgrades[u.id]||0),cx+cw/2,cy+196);
       clickZones.push({x:cx,y:cy,w:cw,h:ch,fn:()=>applyUpgrade(u)});});
     ctx.fillStyle='#dff4fd';ctx.font='14px Georgia';
-    ctx.fillText('9 upgrades stack into your courier build · boat: '+BOATS[G.boatTier].name,VW/2,y+h-20);}
+    ctx.fillText('12 upgrades stack into your courier build · boat: '+BOATS[G.boatTier].name+
+      ' · charm draft every 2nd delivery',VW/2,y+h-20);}
+  if(G.panel==='result'&&G.result){const r=G.result;
+    // settlement lights each charm in slot order (method 24): the
+    // animation is the tutorial — you SEE which charm multiplied which
+    const w=560,h=186+r.lines.length*30,x=VW/2-w/2,y=VH/2-h/2;
+    panel(x,y,w,h);ctx.textAlign='center';
+    ctx.fillStyle='#ffd76a';ctx.font='bold 30px Georgia';
+    ctx.fillText('DELIVERED — GRADE '+r.grade,VW/2,y+44);
+    ctx.fillStyle='#fff';ctx.font='16px Georgia';
+    ctx.fillText(r.cargo.icon+' '+r.cargo.name+' → '+r.to.name+
+      '   soaked '+Math.round(r.soak*100)+'%'+(r.late?' · late':' · on time'),VW/2,y+70);
+    const shown=Math.min(r.lines.length,1+Math.floor(r.elapsed/0.42));
+    r.lines.forEach((ln,i)=>{const ly=y+104+i*30,lit=i<shown;
+      ctx.globalAlpha=lit?1:0.22;
+      if(lit&&i===shown-1){ctx.fillStyle='rgba(255,215,106,.18)';
+        roundRect(x+36,ly-21,w-72,27,8);ctx.fill();}
+      ctx.textAlign='left';ctx.fillStyle='#eaf6fc';ctx.font='16.5px Georgia';
+      ctx.fillText(ln.label,x+52,ly);
+      ctx.textAlign='right';
+      ctx.fillStyle=ln.kind==='mult'?'#8ff0b3':'#ffe9b8';ctx.font='bold 17px Georgia';
+      ctx.fillText(ln.txt,x+w-52,ly);ctx.globalAlpha=1;});
+    const done=shown>=r.lines.length;
+    ctx.textAlign='center';
+    if(done){ctx.fillStyle='#ffd76a';ctx.font='bold 34px Georgia';
+      ctx.fillText(r.chips+' chips × '+r.mult.toFixed(2)+' = '+r.pay+' 🪙',VW/2,y+h-52);}
+    ctx.fillStyle='#9fd8ef';ctx.font='13.5px Georgia';
+    ctx.fillText(done?'best ledger '+G.bestLedger+' 🪙 · click / Enter for upgrade cards'
+      :'settling the ledger…',VW/2,y+h-22);}
+  if(G.panel==='charm'){const w=860,h=380,x=VW/2-w/2,y=VH/2-h/2;
+    panel(x,y,w,h);ctx.textAlign='center';ctx.fillStyle='#ffd76a';
+    ctx.font='bold 27px Georgia';
+    ctx.fillText('⚖ DRAFT A LEDGER CHARM — '+G.charms.length+'/'+CHARM_SLOTS+' slots',VW/2,y+46);
+    G.charmChoices.forEach((c,i)=>{const cx=x+24+i*272,cy=y+76,cw=252,ch=220;
+      ctx.fillStyle='rgba(255,246,224,.96)';roundRect(cx,cy,cw,ch,12);ctx.fill();
+      ctx.strokeStyle='#c9a86a';ctx.lineWidth=2;ctx.stroke();
+      ctx.textAlign='center';ctx.font='46px serif';ctx.fillText(c.icon,cx+cw/2,cy+66);
+      ctx.fillStyle='#274b5c';ctx.font='bold 19px Georgia';
+      ctx.fillText(c.name,cx+cw/2,cy+104);
+      ctx.font='15px Georgia';ctx.fillStyle='#47606e';
+      wrapText(c.desc,cx+cw/2,cy+134,cw-36,20);
+      ctx.fillStyle='#1d7a4f';ctx.font='bold 18px Georgia';
+      ctx.fillText('['+(i+1)+']',cx+cw/2,cy+196);
+      clickZones.push({x:cx,y:cy,w:cw,h:ch,fn:()=>applyCharm(c)});});
+    ctx.fillStyle='#dff4fd';ctx.font='14px Georgia';
+    ctx.fillText('15 charms · chips add, MULT multiplies · slot 1 and slot 5 are special · R rotates',VW/2,y+h-20);}
   if(G.panel==='map'){ctx.fillStyle='rgba(4,20,32,.55)';ctx.fillRect(0,0,VW,VH);drawMinimap(true);}
   if(G.panel==='help'||G.state==='title'){
     ctx.fillStyle='rgba(4,20,32,.45)';ctx.fillRect(0,0,VW,VH);
@@ -994,6 +1262,8 @@ function drawPanels(){
     ctx.fillText('the road is a river twice a day — walk it at ebb, sail it at flood',VW/2,y+106);
     ctx.font='bold 16px Georgia';ctx.fillStyle='#9fd8ef';
     ctx.fillText('7 tides × 6 biomes × 12 harbors × 9 cargoes × 5 weathers = 22,680 crossings',VW/2,y+136);
+    ctx.fillStyle='#8ff0b3';ctx.font='bold 15px Georgia';
+    ctx.fillText('⚖ 15 ledger charms × 5 slots — pay is chips, charms multiply',VW/2,y+160);
     ctx.textAlign='left';ctx.fillStyle='#eaf6fc';ctx.font='16.5px Georgia';
     const lines=['🥾  WASD / arrows — walk the causeways while they are dry',
       '⛵  Deep water puts you in your boat automatically — sail the same road',
@@ -1004,7 +1274,8 @@ function drawPanels(){
       '🌊  Stranded caravans pay rescuers. Storm surges flood roads early.',
       '🚪  F closes sluice gates — hold a flat dry into the flood. Talk, gather too.',
       '👻  Tide wraiths hunt the ebb flats; SPACE swings your oar. Flood drowns them.',
-      '✦  Follow the golden buoys: six main-route chapters, harbor to harbor.'];
+      '⚖  Pay = chips × MULT: draft ledger charms, R rotates slots (1 & 5 are special).',
+      '✦  Six main-route chapters; finish them, press N for a New Atlas prestige.'];
     lines.forEach((l,i)=>ctx.fillText(l,x+70,y+182+i*33));
     ctx.textAlign='center';ctx.fillStyle='#ffd76a';ctx.font='bold 21px Georgia';
     ctx.fillText(G.state==='title'?'▶  CLICK OR PRESS ENTER TO SET OUT':'Press H / Esc to return',
@@ -1020,7 +1291,10 @@ function wrapText(text,x,y,maxW,lh){const words=text.split(' ');let line='',yy=y
 // ===================== Input =====================
 addEventListener('keydown',e=>{const k=e.key.toLowerCase();keys[k]=true;
   if(['arrowup','arrowdown','arrowleft','arrowright',' '].includes(k))e.preventDefault();
-  if(G.state==='title'&&(k==='enter'||k===' ')){G.state='play';makeOffers();return}
+  if(G.state==='title'&&(k==='enter'||k===' ')){startPlay();return}
+  if(G.panel==='result'&&(k==='enter'||k===' ')){advanceAfterResult();return}
+  if(k==='r'&&!G.panel){rotateCharms();return}
+  if(k==='n'&&G.chapterDone&&!G.panel){prestigeAtlas();return}
   if(k==='p'||k==='escape'){
     if(G.panel){G.panel=null;return}
     G.state=G.state==='pause'?'play':'pause';return}
@@ -1029,19 +1303,34 @@ addEventListener('keydown',e=>{const k=e.key.toLowerCase();keys[k]=true;
   if(k==='h'){G.panel=G.panel==='help'?null:'help';return}
   if(k==='m'){G.panel=G.panel==='map'?null:'map';return}
   if(k==='e'){if(G.panel==='board')G.panel=null;
-    else if(!G.contract){makeOffers();G.panel='board';sfx('bell');}return}
+    else if(!G.contract&&!G.panel){makeOffers();G.panel='board';G.boardOpened=true;sfx('bell');}return}
   if(['1','2','3'].includes(k)){const i=+k-1;
     if(G.panel==='board')acceptOffer(i);
-    else if(G.panel==='upgrade'&&G.upgradeChoices[i])applyUpgrade(G.upgradeChoices[i]);}
+    else if(G.panel==='upgrade'&&G.upgradeChoices[i])applyUpgrade(G.upgradeChoices[i]);
+    else if(G.panel==='charm'&&G.charmChoices[i])applyCharm(G.charmChoices[i]);}
 });
 addEventListener('keyup',e=>keys[e.key.toLowerCase()]=false);
 cv.addEventListener('wheel',e=>{G.zoom=clamp(G.zoom*(e.deltaY<0?1.12:0.89),0.32,2.2)},{passive:true});
+function startPlay(){G.state='play';makeOffers();sfx('accept');
+  if(!G.feats.has('Tide Apprentice')&&G.tut<0){G.tut=0;G.tutT=0;
+    G.tutStart={x:player.x,y:player.y};
+    toast('✦ First tide: '+TUTORIAL[0].text);}}
 cv.addEventListener('click',e=>{
-  if(G.state==='title'){G.state='play';makeOffers();sfx('accept');return}
+  if(G.state==='title'){startPlay();return}
+  if(G.panel==='result'){advanceAfterResult();return}
   for(const z of clickZones)if(e.clientX>=z.x&&e.clientX<=z.x+z.w&&e.clientY>=z.y&&e.clientY<=z.y+z.h){z.fn();return}
   if(G.panel)return;
   G.waypoint={x:G.camX+(e.clientX-VW/2)/G.zoom,y:G.camY+(e.clientY-VH/2)/G.zoom};
   splash(G.waypoint.x,G.waypoint.y,10);sfx('splash');});
+// touch: drag anywhere to walk/sail that way; E / F / swing buttons appear
+let touchStart=null;
+cv.addEventListener('touchstart',e=>{G.touchMode=true;
+  const t=e.touches[0];touchStart={x:t.clientX,y:t.clientY};},{passive:true});
+cv.addEventListener('touchmove',e=>{if(!touchStart)return;
+  const t=e.touches[0],dx=t.clientX-touchStart.x,dy=t.clientY-touchStart.y;
+  const m=Math.hypot(dx,dy);
+  touchVec=m>14?{x:dx/m,y:dy/m}:null;e.preventDefault();},{passive:false});
+cv.addEventListener('touchend',()=>{touchStart=null;touchVec=null;});
 
 // ===================== Demo Scenes (real renders for screenshots) =====================
 function setupDemo(scene){
@@ -1067,11 +1356,16 @@ function setupDemo(scene){
     wraiths.slice(0,4).forEach((w,i)=>{w.x=player.x-170+i*95;w.y=player.y+150+(i%2)*55;
       w.state=i===1?'windup':'chase';w.windup=0.3;});
     G.chapter=2;G.bottlesFound=5;G.pearls=3;G.wraithKills=4;
+    // v3 in frame: full 5-slot ledger, chips x mult projected live
+    G.charms=['firstlight','dryledger','floodrunner','gatetithe','secondbell'];
+    G.trip={sail:38,walk:9,wade:2,kills:2,gates:1,dist:2400};
     toast('🌊 FLOOD — sail the road, or close a sluice and walk it dry');}
   if(scene===2){ // whole atlas at ebb
     G.tidePhase=0.98;G.dayPhase=0.4;G.weather=0;G.zoom=Math.min(VW/(W*TS),VH/(H*TS))*1.02;
     player.x=W*TS/2;player.y=H*TS/2;explored.fill(1);G.visitedCount=12;
     harbors.forEach(h=>h.visited=true);G.coins=486;G.rep=16;G.deliveries=14;G.boatTier=2;
+    G.atlasLv=1;G.charms=['firstlight','longhaul','chapterseal','stormledger','secondbell'];
+    G.trip={sail:20,walk:30,wade:0,kills:0,gates:0,dist:1800};
     makeOffers();G.contract=G.offers[0];
     toast('✦ 12 harbors, one tide table — chart the whole atlas');}
   if(scene===3){ // contract board + route forecast
@@ -1079,19 +1373,28 @@ function setupDemo(scene){
     player.x=harbors[2].x+40;player.y=harbors[2].y+30;G.zoom=0.95;
     G.coins=132;G.rep=5;G.deliveries=4;G.visitedCount=5;
     harbors.slice(0,5).forEach(h=>h.visited=true);
-    makeOffers();G.panel='board';}
+    G.charms=['firstlight','ebbwalker','longhaul','nightfreight'];
+    makeOffers();G.panel='board';
+    G.tut=2;G.tutT=0;G.boardOpened=true;}
   if(scene===4){ // night harbor, lighthouse, delivery grade + upgrade cards
     G.tidePhase=0.55;G.dayPhase=0.92;G.weather=0;
     const lm=harbors[3];
     player.x=lm.x+30;player.y=lm.y+70;G.zoom=0.95;
     G.coins=327;G.rep=11;G.deliveries=9;G.boatTier=1;G.visitedCount=9;
     harbors.slice(0,9).forEach(h=>h.visited=true);
-    G.result={grade:'S',pay:144,cargo:CARGOES[4],to:harbors[1],soak:0.02,late:false};G.resultT=99;
-    G.upgradeChoices=[UPGRADES[0],UPGRADES[2],UPGRADES[5]];G.panel=null;
     G.chapter=4;G.bottlesFound=9;G.pearls=6;G.wraithKills=7;
-    G.dialogue={who:'lamp keeper of '+lm.name,
-      line:'The Drowned Bell rings when the flats empty. Swing true.'};G.dialogueT=99;
-    toast('🏮 Night delivery — lamps lit, cargo dry');}
+    // v3 settlement in frame: real ledger lines lighting in slot order
+    G.charms=['firstlight','dryledger','nightfreight','pearlstd','secondbell'];
+    G.trip={sail:44,walk:6,wade:0,kills:1,gates:0,dist:3100};G.soak=0.02;
+    const demoContract={from:lm,to:harbors[1],cargo:CARGOES[4],pay:96,
+      deadline:G.time+120,dist:dist(lm.x,lm.y,harbors[1].x,harbors[1].y),chapter:'Ch.5'};
+    const led=computeLedger(demoContract,ledgerCtx(demoContract,'S'));
+    G.result={grade:'S',pay:led.total,cargo:CARGOES[4],to:harbors[1],soak:0.02,
+      late:false,chips:led.chips,mult:led.mult,lines:led.lines,elapsed:99};
+    G.bestLedger=led.total;G.resultT=99;G.panel='result';
+    FEATS.slice(0,11).forEach(f=>G.feats.add(f));
+    G.upgradeChoices=[UPGRADES[0],UPGRADES[2],UPGRADES[5]];
+    toast('🏮 Night delivery — watch the ledger multiply');}
   G.camX=player.x;G.camY=player.y;
   const cx=Math.floor(player.x/TS),cy=Math.floor(player.y/TS);
   for(let y=cy-16;y<=cy+16;y++)for(let x=cx-16;x<=cx+16;x++)
@@ -1104,6 +1407,7 @@ player.x=harbors[0].x+30;player.y=harbors[0].y+40;
 G.camX=player.x;G.camY=player.y;makeOffers();
 const demoScene=parseInt(params.get('scene')||'0',10);
 if(params.get('demo')==='1'&&demoScene>=1&&demoScene<=4)setupDemo(demoScene);
+else loadGame();
 let last=performance.now(),acc=0;
 function frame(now){requestAnimationFrame(frame);
   let dt=Math.min(0.1,(now-last)/1000);last=now;
@@ -1119,5 +1423,7 @@ function frame(now){requestAnimationFrame(frame);
   drawPanels();
 }
 requestAnimationFrame(frame);
+window.LOWTIDE={G,player,harbors:()=>harbors,completeDelivery,prestigeAtlas,
+  computeLedger,ledgerCtx}; // test hooks: drive a full delivery headlessly
 </script>
 </body></html>
